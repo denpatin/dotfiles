@@ -113,5 +113,6 @@
   "chat.utilitySmallModel": "",
   "chat.sessionSync.enabled": true,
   "claudeCode.preferredLocation": "panel",
-  "diffEditor.maxComputationTime": 0
+  "diffEditor.maxComputationTime": 0,
+  "claudeCode.hideOnboarding": true
 }

@@ -47,8 +47,6 @@ brew "cppcheck"
 brew "pkgconf"
 # Duplicate file utility
 brew "czkawka"
-# .NET Core
-brew "dotnet"
 # Disk Usage/Free Utility - a better 'df' alternative
 brew "duf"
 # More intuitive version of du in rust
@@ -101,10 +99,6 @@ brew "hunspell"
 brew "hyperfine"
 # Generic library support script
 brew "libtool"
-# Next-gen compiler infrastructure
-brew "llvm"
-# Tool to analyze #includes in C and C++ source files
-brew "include-what-you-use"
 # JQ clone focussed on correctness, speed, and simplicity
 brew "jaq"
 # Git-compatible distributed version control system
@@ -113,8 +107,6 @@ brew "jj"
 brew "jless"
 # Lightweight and flexible command-line JSON processor
 brew "jq"
-# LLVM Project Linker
-brew "lld"
 # Mac App Store command-line interface
 brew "mas"
 # Markdown renderer in the terminal written in rust
@@ -127,8 +119,6 @@ brew "ncdu"
 brew "neovim"
 # Small build system for use with gyp or CMake
 brew "ninja"
-# Headless browser for AI agents and web scraping
-brew "obscura"
 # Create, run, and share large language models (LLMs)
 brew "ollama"
 # Simplified-traditional Chinese conversion tool
@@ -191,8 +181,6 @@ brew "lablup/tap/mlxcel"
 cask "brave-browser"
 # Open source IDE for exploring and testing APIs
 cask "bruno"
-# Desktop client that supports multiple LLM providers
-cask "cherry-studio"
 # Terminal-based AI coding assistant
 cask "claude-code"
 # Menu bar usage monitor for Codex and Claude
@@ -238,8 +226,6 @@ cask "spotify"
 cask "stats"
 # Text editor for code, markup and prose
 cask "sublime-text"
-# VPN client for secure internet access and private browsing
-cask "surfshark"
 # Desktop client for Telegram messenger
 cask "telegram-desktop"
 # Temperature monitoring, fan control and diagnostics
