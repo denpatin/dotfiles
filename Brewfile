@@ -194,6 +194,8 @@ cask "fuse-t"
 cask "ghostty"
 # Client for the Google Drive storage service
 cask "google-drive"
+# Homebrew's official GUI
+cask "homebrew-app"
 # JetBrains tools manager
 cask "jetbrains-toolbox"
 # Blocks all Keyboard and TouchBar input
