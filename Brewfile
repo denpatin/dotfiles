@@ -225,6 +225,8 @@ cask "proton-pass"
 cask "raycast"
 # Move and resize windows using keyboard shortcuts or snap areas
 cask "rectangle"
+# PDF reader and note-taking application
+cask "skim"
 # Team communication and collaboration software
 cask "slack"
 # Native screenshots, recording, annotation, and editing from the menu bar
