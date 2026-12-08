@@ -114,5 +114,7 @@
   "chat.sessionSync.enabled": true,
   "claudeCode.preferredLocation": "panel",
   "diffEditor.maxComputationTime": 0,
-  "claudeCode.hideOnboarding": true
+  "claudeCode.hideOnboarding": true,
+  "python.analysis.typeCheckingMode": "strict",
+  "network.meteredConnection": "off"
 }

@@ -17,11 +17,11 @@ zoxide = "latest"
 bun = "latest"
 node = "lts"
 
-crystal = "1.21"
+crystal = "1.22"
 go = "1.27"
 ruby = "4.0"
 rust = "stable"
-zig = "0.16"
+zig = "0.17"
 
 "gem:foreman" = "latest"
 "gem:rubocop" = "latest"

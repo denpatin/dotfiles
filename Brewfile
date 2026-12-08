@@ -15,8 +15,6 @@ brew "bacon"
 brew "bandwhich"
 # New way to see and navigate directory trees
 brew "broot"
-# Cryptography and SSL/TLS Toolkit
-brew "openssl@3"
 # Object-file caching compiler wrapper
 brew "ccache"
 # Human-friendly and fast alternative to cut and (sometimes) awk
@@ -81,6 +79,8 @@ brew "git"
 brew "git-delta"
 # Quickly rewrite git repository history
 brew "git-filter-repo"
+# Cryptography and SSL/TLS Toolkit
+brew "openssl@3"
 # Git LFS plugin that uploads and downloads using the Xet protocol
 brew "git-xet"
 # Easy TOC creation for GitHub README.md (in go)
@@ -123,6 +123,8 @@ brew "ninja"
 brew "ollama"
 # Simplified-traditional Chinese conversion tool
 brew "opencc"
+# Development kit for the Java programming language
+brew "openjdk@21"
 # Terminal multiplexer
 brew "tmux"
 # Process manager for Procfile-based applications and tmux
@@ -157,6 +159,8 @@ brew "swi-prolog"
 brew "syswatch"
 # Enables extra languages support for Tesseract
 brew "tesseract-lang"
+# Free software distribution for the TeX typesetting system
+brew "texlive"
 # Display directories as trees (with optional color/HTML output)
 brew "tree"
 # Extremely fast Python type checker, written in Rust
@@ -167,6 +171,8 @@ brew "typst"
 brew "ugrep"
 # Extremely fast Python package installer and resolver, written in Rust
 brew "uv"
+# Open-source industry-supported PDF/A validation
+brew "verapdf"
 # Image processing library
 brew "vips"
 # Execute commands when watched files change
@@ -183,10 +189,11 @@ cask "brave-browser"
 cask "bruno"
 # Terminal-based AI coding assistant
 cask "claude-code"
-# Menu bar usage monitor for Codex and Claude
+# Menu bar app for tracking agentic coding limits and usage
 cask "codexbar"
 # Two-panel file manager
 cask "commander-one"
+# Monospaced coding face with a tall lowercase and programming ligatures
 cask "font-jetbrains-mono"
 # Kext-less implementation of FUSE
 cask "fuse-t"
@@ -245,6 +252,7 @@ mas "Pages", id: 361309726
 mas "PDFgear", id: 6469021132
 mas "TestFlight", id: 899247664
 mas "TomoBar", id: 6755073574
+mas "Urban VPN", id: 1517016374
 mas "Xcode", id: 497799835
 vscode "andrewbutson.github-copilot-llm-gateway"
 vscode "anthropic.claude-code"
@@ -304,4 +312,3 @@ cargo "tre"
 uv "awscli"
 uv "jupyterlab"
 uv "pgcli"
-npm "corepack"
