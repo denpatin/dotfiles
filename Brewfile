@@ -159,6 +159,8 @@ brew "swi-prolog"
 brew "syswatch"
 # Enables extra languages support for Tesseract
 brew "tesseract-lang"
+# Extremely fast LaTeX formatter written in Rust
+brew "tex-fmt"
 # Free software distribution for the TeX typesetting system
 brew "texlive"
 # Display directories as trees (with optional color/HTML output)
@@ -274,6 +276,7 @@ vscode "jakebecker.elixir-ls"
 vscode "james-yu.latex-workshop"
 vscode "koichisasada.vscode-rdbg"
 vscode "llvm-vs-code-extensions.vscode-clangd"
+vscode "ltex-plus.vscode-ltex-plus"
 vscode "mechatroner.rainbow-csv"
 vscode "ms-python.debugpy"
 vscode "ms-python.python"
