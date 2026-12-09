@@ -45,6 +45,8 @@ brew "cppcheck"
 brew "pkgconf"
 # Duplicate file utility
 brew "czkawka"
+# Command-line tool for DigitalOcean
+brew "doctl"
 # Disk Usage/Free Utility - a better 'df' alternative
 brew "duf"
 # More intuitive version of du in rust
