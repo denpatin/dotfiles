@@ -211,6 +211,8 @@ cask "homebrew-app"
 cask "jetbrains-toolbox"
 # Blocks all Keyboard and TouchBar input
 cask "keyboardcleantool"
+# Open-source cross-platform alternative to AirDrop
+cask "localsend"
 # Clipboard manager
 cask "maccy"
 # Markdown previewer with bundled Quick Look extension
