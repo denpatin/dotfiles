@@ -116,5 +116,6 @@
   "diffEditor.maxComputationTime": 0,
   "claudeCode.hideOnboarding": true,
   "python.analysis.typeCheckingMode": "strict",
-  "network.meteredConnection": "off"
+  "network.meteredConnection": "off",
+  "remote.tunnels.access.hostNameOverride": "densmacm5max"
 }

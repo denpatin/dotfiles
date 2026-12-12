@@ -187,6 +187,8 @@ brew "yq"
 brew "zlib"
 # MLX inference engine for Apple Silicon (Rust + native MLX C++ bindings)
 brew "lablup/tap/mlxcel"
+# Agent orchestration platform
+cask "antigravity"
 # Web browser focusing on privacy
 cask "brave-browser"
 # Open source IDE for exploring and testing APIs
