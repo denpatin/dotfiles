@@ -117,5 +117,6 @@
   "claudeCode.hideOnboarding": true,
   "python.analysis.typeCheckingMode": "strict",
   "network.meteredConnection": "off",
-  "remote.tunnels.access.hostNameOverride": "densmacm5max"
+  "remote.tunnels.access.hostNameOverride": "densmacm5max",
+  "claudeCode.newLook": true
 }
