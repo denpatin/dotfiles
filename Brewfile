@@ -186,8 +186,6 @@ brew "yq"
 brew "zlib"
 # MLX inference engine for Apple Silicon (Rust + native MLX C++ bindings)
 brew "lablup/tap/mlxcel"
-# Agent orchestration platform
-cask "antigravity"
 # Web browser focusing on privacy
 cask "brave-browser"
 # Open source IDE for exploring and testing APIs
@@ -305,6 +303,8 @@ vscode "ms-vscode.cpptools-extension-pack"
 vscode "ms-vscode.cpptools-themes"
 vscode "ms-vscode.makefile-tools"
 vscode "ms-vscode.remote-explorer"
+vscode "ms-vscode.vscode-speech"
+vscode "ms-vscode.vscode-speech-language-pack-zh-tw"
 vscode "myriad-dreamin.tinymist"
 vscode "narasimapandiyan.jetbrainsmono"
 vscode "njpwerner.autodocstring"
