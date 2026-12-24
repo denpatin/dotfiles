@@ -233,8 +233,6 @@ cask "skim"
 cask "slack"
 # Music streaming service
 cask "spotify"
-# Now-playing notifications for Spotify and Apple Music
-cask "nahive/spotify-notify/spotify-notify"
 # System monitor for the menu bar
 cask "stats"
 # Text editor for code, markup and prose
