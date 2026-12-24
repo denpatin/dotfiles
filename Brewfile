@@ -1,6 +1,8 @@
 tap "andyyyy64/whichllm", trusted: { formulae: ["whichllm"] }
 tap "lablup/tap", trusted: true
 tap "nahive/spotify-notify", trusted: true
+# Simple, modern, secure file encryption
+brew "age"
 # Code searching, linting, rewriting
 brew "ast-grep"
 # Simple API client (Postman-like) in your terminal
@@ -153,6 +155,8 @@ brew "scc"
 brew "sccache"
 # Intuitive find & replace CLI
 brew "sd"
+# SMART hard drive monitoring
+brew "smartmontools"
 # Modern and pretty fancy file manager for the terminal
 brew "superfile"
 # ISO/Edinburgh-style Prolog interpreter
