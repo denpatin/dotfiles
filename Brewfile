@@ -93,6 +93,8 @@ brew "github-markdown-toc"
 brew "gnupg"
 # Command-line tool for generating regular expressions
 brew "grex"
+# Generic library support script
+brew "libtool"
 # YAML Parser
 brew "libyaml"
 # Client library for huggingface.co hub
@@ -101,8 +103,6 @@ brew "hf"
 brew "hunspell"
 # Command-line benchmarking tool
 brew "hyperfine"
-# Generic library support script
-brew "libtool"
 # JQ clone focussed on correctness, speed, and simplicity
 brew "jaq"
 # Git-compatible distributed version control system
@@ -111,6 +111,8 @@ brew "jj"
 brew "jless"
 # Lightweight and flexible command-line JSON processor
 brew "jq"
+# Music engraving system
+brew "lilypond"
 # Mac App Store command-line interface
 brew "mas"
 # Markdown renderer in the terminal written in rust
