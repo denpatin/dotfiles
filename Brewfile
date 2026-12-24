@@ -1,5 +1,6 @@
 tap "andyyyy64/whichllm", trusted: { formulae: ["whichllm"] }
 tap "lablup/tap", trusted: true
+tap "nahive/spotify-notify", trusted: true
 # Code searching, linting, rewriting
 brew "ast-grep"
 # Simple API client (Postman-like) in your terminal
@@ -120,8 +121,6 @@ brew "ncdu"
 brew "neovim"
 # Small build system for use with gyp or CMake
 brew "ninja"
-# Stream the output of any CLI and publish it to a variety of supported platforms
-brew "notify"
 # Create, run, and share large language models (LLMs)
 brew "ollama"
 # Simplified-traditional Chinese conversion tool
@@ -234,6 +233,8 @@ cask "skim"
 cask "slack"
 # Music streaming service
 cask "spotify"
+# Now-playing notifications for Spotify and Apple Music
+cask "nahive/spotify-notify/spotify-notify"
 # System monitor for the menu bar
 cask "stats"
 # Text editor for code, markup and prose
