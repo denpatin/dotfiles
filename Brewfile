@@ -120,6 +120,8 @@ brew "ncdu"
 brew "neovim"
 # Small build system for use with gyp or CMake
 brew "ninja"
+# Stream the output of any CLI and publish it to a variety of supported platforms
+brew "notify"
 # Create, run, and share large language models (LLMs)
 brew "ollama"
 # Simplified-traditional Chinese conversion tool
@@ -188,8 +190,6 @@ brew "zlib"
 brew "lablup/tap/mlxcel"
 # Web browser focusing on privacy
 cask "brave-browser"
-# Open source IDE for exploring and testing APIs
-cask "bruno"
 # Terminal-based AI coding assistant
 cask "claude-code"
 # Menu bar app for tracking agentic coding limits and usage
@@ -212,8 +212,6 @@ cask "jetbrains-toolbox"
 cask "keyboardcleantool"
 # Open-source cross-platform alternative to AirDrop
 cask "localsend"
-# Clipboard manager
-cask "maccy"
 # Markdown previewer with bundled Quick Look extension
 cask "markdown-preview"
 # Reverse proxy, secure introspectable tunnels to localhost
@@ -234,8 +232,6 @@ cask "rectangle"
 cask "skim"
 # Team communication and collaboration software
 cask "slack"
-# Native screenshots, recording, annotation, and editing from the menu bar
-cask "snapzy"
 # Music streaming service
 cask "spotify"
 # System monitor for the menu bar
