@@ -10,7 +10,6 @@ ARCH=""
 ISA_LEVEL=""
 CPU_VENDOR=""
 CPU_MODEL=""
-IUV_TUNED_MODEL="i7-1370P"
 SHELL_CHOICE="${SHELL_CHOICE:-}"
 ASSUME_YES="${ASSUME_YES:-0}"
 UPGRADE="${UPGRADE:-0}"
@@ -412,20 +411,12 @@ setup_native_makepkg() {
   local dropin=/etc/makepkg.conf.d/99-native.conf
   sudo mkdir -p /etc/makepkg.conf.d
   sudo install -m 0644 "$DOTFILES_DIR/linux/makepkg-native.conf" "$dropin"
-  ok "makepkg drop-in installed: -march=native -O3, LTO, ccache, RUSTFLAGS, GOAMD64=v3"
+  ok "makepkg drop-in installed: builds in /tmp (RAM), ccache, GOAMD64=v3"
 }
 
 install_cachyos_kernel() {
-  if uname -r | grep -q 'bore'; then
-    ok "BORE kernel already running ($(uname -r))"
-  fi
-  if pacman -Qq linux-cachyos-bore-lto >/dev/null 2>&1; then
-    ok "linux-cachyos-bore-lto already installed"
-    return 0
-  fi
-  log "installing linux-cachyos-bore-lto (BORE + Clang ThinLTO, x86-64-${ISA_LEVEL})..."
-  paru_install linux-cachyos-bore-lto linux-cachyos-bore-lto-headers
-  info "previous kernel is kept as a fallback entry in the bootloader"
+  log "installing linux-cachyos (default) and linux-cachyos-lts (fallback)..."
+  paru_install linux-cachyos linux-cachyos-headers linux-cachyos-lts linux-cachyos-lts-headers
   if have limine-update; then
     sudo limine-update || true
   elif [ -d /boot/grub ] && have grub-mkconfig; then
@@ -502,56 +493,88 @@ install_nerd_font() {
   rm -rf "$tmp"
 }
 
+install_templated() {
+  local mode="$1" src="$2" dst="$3"
+  sed "s/@USER@/$USER/g" "$src" | sudo tee "$dst" >/dev/null
+  sudo chmod "$mode" "$dst"
+}
+
 setup_ram_tmpfs() {
   local line="tmpfs /ram tmpfs rw,nosuid,nodev,size=32G,mode=1777 0 0"
   sudo mkdir -p /ram
   append_once "$line" /etc/fstab
-  sudo install -m 0644 "$DOTFILES_DIR/linux/ram.tmpfiles" /etc/tmpfiles.d/ram.conf
+  install_templated 0644 "$DOTFILES_DIR/linux/ram.tmpfiles" /etc/tmpfiles.d/ram.conf
   if ! mountpoint -q /ram; then
     sudo mount /ram || warn "could not mount /ram now; it will mount on next boot"
   fi
   sudo systemd-tmpfiles --create /etc/tmpfiles.d/ram.conf 2>/dev/null || true
-  ok "/ram tmpfs ready (32G) — TMPDIR, project RAM copies and the Postgres cluster live here"
+  sudo install -m 0644 "$DOTFILES_DIR/linux/99-inotify.conf" /etc/sysctl.d/99-inotify.conf
+  sudo sysctl --system >/dev/null 2>&1 || true
+  ok "/ram tmpfs ready (32G): TMPDIR, project RAM copies and the Postgres cluster live here"
 }
 
-setup_zram() {
-  paru_install zram-generator
-  sudo install -m 0644 "$DOTFILES_DIR/linux/zram-generator.conf" /etc/systemd/zram-generator.conf
-  sudo install -m 0644 "$DOTFILES_DIR/linux/99-zram.conf" /etc/sysctl.d/99-zram.conf
-  sudo sysctl --system >/dev/null 2>&1 || true
+setup_ramctl() {
+  local unit_dir="$HOME/.config/systemd/user" unit
+  paru_install rsync util-linux
+  mkdir -p "$HOME/.local/bin" "$unit_dir"
+  ln -sf "$DOTFILES_DIR/linux/ramctl" "$HOME/.local/bin/ramctl"
+  for unit in ramctl-sync.service ramctl-sync.timer ramctl-guard.service; do
+    ln -sf "$DOTFILES_DIR/linux/$unit" "$unit_dir/$unit"
+  done
+  sudo install -m 0644 "$DOTFILES_DIR/linux/ramctl-sleep@.service" /etc/systemd/system/ramctl-sleep@.service
   sudo systemctl daemon-reload
-  sudo systemctl restart systemd-zram-setup@zram0.service 2>/dev/null || true
-  ok "zram swap configured (16G zstd) — keeps a 32G tmpfs from OOM-ing the box"
+  sudo systemctl enable "ramctl-sleep@$USER.service" >/dev/null 2>&1 || warn "could not enable ramctl-sleep@$USER"
+  systemctl --user daemon-reload 2>/dev/null || true
+  systemctl --user enable --now ramctl-sync.timer ramctl-guard.service >/dev/null 2>&1 \
+    || warn "could not enable the ramctl user units; run 'systemctl --user enable --now ramctl-sync.timer ramctl-guard.service' after login"
+  ok "ramctl installed: sync to disk every 5 min, before suspend and at logout/shutdown"
 }
 
 setup_pg_ram() {
-  paru_install postgresql
+  paru_install postgresql zstd
   sudo mkdir -p /etc/postgresql
   sudo install -m 0644 "$DOTFILES_DIR/linux/pg-ram.conf" /etc/postgresql/pg-ram.conf
   sudo install -m 0755 "$DOTFILES_DIR/linux/pg-ram-init.sh" /usr/local/bin/pg-ram-init
-  sudo install -m 0644 "$DOTFILES_DIR/linux/pg-ram-init.service" /etc/systemd/system/pg-ram-init.service
+  sudo install -m 0755 "$DOTFILES_DIR/linux/pg-ram-save.sh" /usr/local/bin/pg-ram-save
+  install_templated 0644 "$DOTFILES_DIR/linux/pg-ram-init.service" /etc/systemd/system/pg-ram-init.service
   sudo mkdir -p /etc/systemd/system/postgresql.service.d
   sudo install -m 0644 "$DOTFILES_DIR/linux/postgresql-ram.override.conf" \
     /etc/systemd/system/postgresql.service.d/ram.conf
   sudo systemctl daemon-reload
   sudo systemctl enable pg-ram-init.service >/dev/null 2>&1 || true
   sudo systemctl enable postgresql.service >/dev/null 2>&1 || true
-  if systemctl is-active --quiet postgresql && sudo test -f /ram/pgdata/PG_VERSION; then
-    ok "PostgreSQL already running from /ram/pgdata — leaving it alone"
+  if systemctl is-active --quiet postgresql && sudo test -f /ram/pg/data/PG_VERSION; then
+    ok "PostgreSQL already running from /ram/pg/data, leaving it alone"
   else
     sudo systemctl restart pg-ram-init.service || warn "pg-ram-init failed; check 'systemctl status pg-ram-init'"
     sudo systemctl restart postgresql.service || warn "postgresql failed to start; check 'systemctl status postgresql'"
   fi
-  ok "PostgreSQL runs from /ram/pgdata (ephemeral, fsync=off, port 5432, role denpatin)"
-  info "the cluster is rebuilt empty on every boot — run your migrations (rails db:setup)"
+  ok "PostgreSQL runs from /ram/pg/data (fsync=off, port 5433, role $USER)"
+  info "a clean stop snapshots the cluster to /var/lib/postgres/ram-snapshot.tar.zst; boot restores it"
 }
 
-setup_thermals() {
-  paru_install thermald power-profiles-daemon ananicy-cpp cachyos-ananicy-rules
-  sudo systemctl enable --now thermald >/dev/null 2>&1 || warn "could not enable thermald"
+setup_power() {
+  if [ "$CPU_VENDOR" != GenuineIntel ]; then
+    info "non-Intel CPU, skipping package power limits"
+    return 0
+  fi
+  paru_install power-profiles-daemon
   sudo systemctl enable --now power-profiles-daemon >/dev/null 2>&1 || true
-  sudo systemctl enable --now ananicy-cpp >/dev/null 2>&1 || warn "could not enable ananicy-cpp"
-  ok "thermald + power-profiles-daemon + ananicy-cpp enabled"
+  if systemctl is-enabled --quiet thermald 2>/dev/null; then
+    sudo systemctl disable --now thermald >/dev/null 2>&1 || true
+    info "thermald disabled: it rewrites the same RAPL limits that power-limits sets"
+  fi
+  sudo install -m 0755 "$DOTFILES_DIR/linux/power-limits" /usr/local/bin/power-limits
+  [ -f /etc/power-limits.conf ] \
+    || sudo install -m 0644 "$DOTFILES_DIR/linux/power-limits.conf" /etc/power-limits.conf
+  sudo install -m 0644 "$DOTFILES_DIR/linux/power-limits.service" /etc/systemd/system/power-limits.service
+  sudo install -m 0644 "$DOTFILES_DIR/linux/power-limits.timer" /etc/systemd/system/power-limits.timer
+  sudo install -m 0644 "$DOTFILES_DIR/linux/99-power-limits.rules" /etc/udev/rules.d/99-power-limits.rules
+  sudo systemctl daemon-reload
+  sudo udevadm control --reload-rules 2>/dev/null || true
+  sudo systemctl enable --now power-limits.service power-limits.timer >/dev/null 2>&1 \
+    || warn "could not enable power-limits"
+  ok "package power limits active (edit /etc/power-limits.conf, check with 'power-limits show')"
 }
 
 setup_drivers() {
@@ -573,81 +596,12 @@ setup_drivers() {
         || warn "some driver packages unavailable via apt"
       ;;
   esac
-  sudo systemctl enable --now bluetooth.service >/dev/null 2>&1 || warn "could not enable bluetooth.service"
   systemctl --user enable --now pipewire pipewire-pulse wireplumber >/dev/null 2>&1 || true
   sudo install -m 0644 "$DOTFILES_DIR/linux/99-trackpoint.rules" /etc/udev/rules.d/99-trackpoint.rules
+  sudo install -m 0644 "$DOTFILES_DIR/linux/blacklist-webcam.conf" /etc/modprobe.d/blacklist-webcam.conf
   sudo udevadm control --reload-rules 2>/dev/null || true
-  ok "speakers, mic, bluetooth (LDAC/aptX) and VA-API video decode ready; TrackPoint disabled"
-}
-
-install_intel_undervolt() {
-  if [ "$CPU_VENDOR" != GenuineIntel ]; then
-    info "non-Intel CPU, skipping intel-undervolt"
-    return 0
-  fi
-  if ! have intel-undervolt; then
-    log "installing intel-undervolt..."
-    case "$PROFILE" in
-      cachyos) paru_install intel-undervolt ;;
-      ubuntu)
-        if apt-cache show intel-undervolt >/dev/null 2>&1; then
-          apt_install intel-undervolt
-        else
-          build_intel_undervolt
-        fi
-        ;;
-    esac
-  fi
-  have intel-undervolt || {
-    warn "intel-undervolt unavailable, skipping power limits"
-    return 0
-  }
-  if ! printf '%s' "$CPU_MODEL" | grep -qiF "$IUV_TUNED_MODEL"; then
-    warn "power limits 30/8 22/10 are tuned for $IUV_TUNED_MODEL; detected '${CPU_MODEL:-unknown}'"
-    info "intel-undervolt installed but left unconfigured for this CPU"
-    return 0
-  fi
-  configure_intel_undervolt
-}
-
-build_intel_undervolt() {
-  log "building intel-undervolt from source..."
-  apt_install build-essential pkg-config
-  local tmp
-  tmp="$(mktemp -d)"
-  git clone -q https://github.com/kitsunyan/intel-undervolt "$tmp/iuv"
-  (cd "$tmp/iuv" && make && sudo make install)
-  rm -rf "$tmp"
-}
-
-configure_intel_undervolt() {
-  local conf=/etc/intel-undervolt.conf
-  [ -f "$conf" ] || {
-    warn "$conf missing after install, skipping config"
-    return 0
-  }
-  sudo cp -n "$conf" "$conf.dotfiles.bak" 2>/dev/null || true
-
-  if sudo grep -qE '^[[:space:]]*power[[:space:]]+package[[:space:]]+30/8[[:space:]]+22/10' "$conf"; then
-    ok "power package limit already 30/8 22/10"
-  else
-    log "setting 'power package 30/8 22/10'..."
-    sudo sed -i -E '/^[[:space:]]*power[[:space:]]+package[[:space:]]+/d' "$conf"
-    append_once 'power package 30/8 22/10' "$conf"
-  fi
-
-  sudo sed -i -E 's/^([[:space:]]*)daemon[[:space:]]+undervolt:once/\1# daemon undervolt:once/' "$conf"
-  sudo sed -i -E 's/^([[:space:]]*)daemon[[:space:]]+tjoffset/\1# daemon tjoffset/' "$conf"
-  if sudo grep -qE '^[[:space:]]*#[[:space:]]*daemon[[:space:]]+power\b' "$conf"; then
-    sudo sed -i -E 's/^([[:space:]]*)#[[:space:]]*daemon[[:space:]]+power\b/\1daemon power/' "$conf"
-  else
-    append_once 'daemon power' "$conf"
-  fi
-
-  sudo intel-undervolt apply || warn "intel-undervolt apply failed"
-  sudo systemctl enable --now intel-undervolt >/dev/null 2>&1 \
-    || warn "could not enable intel-undervolt.service"
-  ok "power limits applied: PL2 30W/8s, PL1 22W/10s (no thermal throttling, full burst)"
+  ok "audio and VA-API video decode ready; TrackPoint and webcam disabled"
+  info "bluetooth is installed but not started: sudo systemctl enable --now bluetooth"
 }
 
 native_rebuild() {
@@ -719,6 +673,9 @@ link_dotfiles() {
 
   if want_gui; then
     ln -sfn "$DOTFILES_DIR/ghostty" "$HOME/.config/ghostty"
+    if [ "$PROFILE" = cachyos ]; then
+      ln -sf "$DOTFILES_DIR/linux/brave-flags.conf" "$HOME/.config/brave-flags.conf"
+    fi
   fi
 
   if [ "$PROFILE" != macos ]; then
@@ -766,6 +723,9 @@ install_oh_my_zsh() {
 
 install_languages() {
   log "installing language runtimes and CLI tools via mise..."
+  if [ "$PROFILE" = cachyos ]; then
+    export RUBY_CFLAGS="-march=native"
+  fi
   if ! MISE_YES=1 "$MISE_BIN" install; then
     warn "some mise tools failed to install, rerun 'mise install' later"
   fi
@@ -1011,6 +971,14 @@ prog_jetbrains_toolbox() {
   rm -rf "$tmp"
 }
 
+prog_vivado_prereqs() {
+  log "installing Vivado prerequisites..."
+  apt_install openfpgaloader libxtst6 libxrender1 libxi6 || warn "some Vivado prerequisites unavailable via apt"
+  sudo usermod -aG dialout "$USER"
+  info "dialout group added for the Nexys UART (log out and back in)"
+  info "then: run the AMD web installer, its installLibs.sh, and install_drivers (see README)"
+}
+
 optional_menu_entries() {
   cat <<'EOF'
 ngrok|ngrok tunneling|on
@@ -1032,6 +1000,7 @@ EOF
     echo "native_rebuilds|Native rebuild of starship (+ fish) for this exact CPU|on"
   else
     echo "postgres|PostgreSQL server|off"
+    echo "vivado_prereqs|Vivado prerequisites (openFPGALoader, X libs, dialout group)|on"
   fi
 }
 
@@ -1069,6 +1038,7 @@ comp_status() {
     jetbrains_toolbox) { [ -x "$HOME/.local/share/JetBrains/Toolbox/bin/jetbrains-toolbox" ] || have jetbrains-toolbox; } && echo installed ;;
     postgres) _ver psql --version ;;
     native_rebuilds) return 1 ;;
+    vivado_prereqs) have openFPGALoader && id -nG "$USER" | grep -qw dialout && echo installed ;;
     *) return 1 ;;
   esac
 }
@@ -1089,6 +1059,7 @@ comp_install() {
     jetbrains_toolbox) prog_jetbrains_toolbox ;;
     postgres) prog_postgres_plain ;;
     native_rebuilds) install_native_rebuilds ;;
+    vivado_prereqs) prog_vivado_prereqs ;;
   esac
 }
 
@@ -1203,24 +1174,22 @@ install_cachyos() {
   tracked_step "v3 cli tools" "run 'paru -S <pkg>' for the failures above" install_cachyos_tools
 
   want_hw || {
-    info "WSL: skipping kernel, drivers, thermals, zram, /ram tmpfs and RAM-Postgres"
+    info "WSL: skipping kernel, drivers, power limits, /ram tmpfs and RAM-Postgres"
     return 0
   }
 
-  tracked_step "BORE-LTO kernel" "run 'paru -S linux-cachyos-bore-lto' manually" install_cachyos_kernel
+  tracked_step "kernels" "run 'paru -S linux-cachyos linux-cachyos-lts' manually" install_cachyos_kernel
   tracked_step "drivers (audio/bt/gpu)" "check 'paru -S sof-firmware bluez'" setup_drivers
-  tracked_step "thermals" "check 'systemctl status thermald ananicy-cpp'" setup_thermals
-  tracked_step "zram swap" "check 'systemctl status systemd-zram-setup@zram0'" setup_zram
+  tracked_step "power limits" "check 'systemctl status power-limits' and 'power-limits show'" setup_power
   tracked_step "/ram tmpfs" "check /etc/fstab and 'mount /ram'" setup_ram_tmpfs
+  tracked_step "ramctl" "check 'systemctl --user status ramctl-sync.timer'" setup_ramctl
   tracked_step "postgres in RAM" "check 'systemctl status pg-ram-init postgresql'" setup_pg_ram
-  tracked_step "intel-undervolt" "run 'sudo intel-undervolt apply' manually" install_intel_undervolt
 }
 
 install_ubuntu() {
   tracked_step "base toolchain" "fix apt sources/network, then re-run" install_base_ubuntu
   if want_hw; then
     tracked_step "drivers (audio/bt/gpu)" "check apt package names" setup_drivers
-    tracked_step "intel-undervolt" "run 'sudo intel-undervolt apply' manually" install_intel_undervolt
   else
     info "WSL: skipping drivers and power tuning"
   fi
@@ -1270,9 +1239,9 @@ print_summary() {
     && printf '  configs: gitconfig, mise, nvim, zellij, starship, cargo, ssh, %s%s\n' \
       "$SHELL_CHOICE" "$(want_gui && printf ', ghostty, vscode')"
   if [ "$PROFILE" = cachyos ] && want_hw; then
-    printf '  kernel: %s (reboot to switch to linux-cachyos-bore-lto)\n' "$(uname -r)"
-    printf '  RAM workflow: run "ram" inside any project, "unram" to bring it back, "rams" to list\n'
-    printf '  postgres: ephemeral cluster in /ram/pgdata on port 5433 (rebuilt empty on every boot)\n'
+    printf '  kernel: %s (linux-cachyos is the default, linux-cachyos-lts the fallback)\n' "$(uname -r)"
+    printf '  RAM workflow: "ram" inside a project, "ramsync" to flush, "unram" to bring it back, "rams" to list\n'
+    printf '  postgres: cluster in /ram/pg/data on port 5433 (snapshotted to disk on clean stop)\n'
   fi
   if [ "${#RESULT_FAIL[@]}" -gt 0 ]; then
     printf '  some steps need attention — fix the notes above, then re-run \033[1m./install.sh\033[0m\n'

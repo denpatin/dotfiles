@@ -1,0 +1,9 @@
+[Unit]
+Description=Mirror projects running from /ram onto their disk backing copies
+ConditionPathIsMountPoint=/ram
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=%h/.local/bin/ramctl sync --all -q

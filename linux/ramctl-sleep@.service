@@ -1,0 +1,13 @@
+[Unit]
+Description=Sync /ram projects of %i to disk before suspend
+Before=sleep.target
+ConditionPathIsMountPoint=/ram
+
+[Service]
+Type=oneshot
+User=%i
+ExecStart=/home/%i/.local/bin/ramctl sync --all -q
+TimeoutStartSec=120
+
+[Install]
+WantedBy=sleep.target

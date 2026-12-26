@@ -1,0 +1,10 @@
+[Unit]
+Description=Re-apply package power limits in case firmware rewrote them
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,364 @@
+#!/usr/bin/env bash
+# ramctl -- run a project from tmpfs while a copy on disk stays as backing.
+#
+# A project is always in exactly one state, derived by state_of():
+#
+#   disk    <src> is a real directory, nothing in RAM
+#   ram     <src> is a symlink to /ram/proj/<id>, <src>.disk is the backing copy
+#   stale   the RAM copy is gone (reboot, crash) and <src>.disk is all that is left
+#   broken  anything else -- never touched automatically
+#
+#   disk --load--> ram --unload--> disk
+#                  ram --sync----> ram     (RAM -> <src>.disk, nothing else changes)
+#                  ram --reboot--> stale --restore--> disk
+#
+# What a reboot or crash can lose is the work since the last sync, never the
+# repository: <src>.disk is only ever replaced by a completed rsync.
+#
+# <src>/.ramignore lists paths (one per line, relative to the project root) that
+# stay on disk: inside the RAM copy each becomes a symlink into <src>.disk, so
+# multi-gigabyte data directories cost no memory and are never copied.
+set -euo pipefail
+
+RAM_ROOT="${RAM_ROOT:-/ram}"
+PROJ_DIR="$RAM_ROOT/proj"
+META_DIR="$PROJ_DIR/.meta"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ramctl"
+REGISTRY="$STATE_DIR/projects"
+HEADROOM_KB=$((2 * 1024 * 1024))
+QUIET=0
+IGNORED=()
+EXCLUDES=()
+
+say() { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
+err() { printf 'ramctl: %s\n' "$*" >&2; }
+die() {
+  err "$*"
+  exit 1
+}
+
+human() {
+  awk -v kb="$1" 'BEGIN {
+    if (kb >= 1048576) printf "%.1fG", kb / 1048576
+    else if (kb >= 1024) printf "%.0fM", kb / 1024
+    else printf "%dK", kb
+  }'
+}
+
+need_ram() {
+  [ -d "$PROJ_DIR" ] || die "$PROJ_DIR does not exist (is the /ram tmpfs set up?)"
+  mountpoint -q "$RAM_ROOT" || die "$RAM_ROOT is not a mounted tmpfs"
+  mkdir -p "$META_DIR"
+}
+
+lock() {
+  mkdir -p "$STATE_DIR"
+  touch "$REGISTRY"
+  exec 9>"$STATE_DIR/lock"
+  flock 9
+}
+
+id_of() {
+  local rel="${1#"$HOME"/}"
+  rel="${rel#/}"
+  printf '%s' "${rel//\//--}"
+}
+
+# The project the user means: an explicit path, else the git root of the current
+# directory, else the current directory. git and `pwd -P` answer with the
+# physical path, which is inside /ram once a project is loaded, so a path under
+# PROJ_DIR is mapped back to the original location through its meta file.
+resolve_src() {
+  local dir="${1:-$PWD}" top id
+  dir="${dir%/}"
+  case "$dir" in /*) ;; *) dir="$PWD/$dir" ;; esac
+  if [ -L "$dir" ] && [ ! -e "$dir" ]; then
+    printf '%s' "$dir"
+    return 0
+  fi
+  [ -d "$dir" ] || die "$dir is not a directory"
+  top="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || top="$(cd "$dir" && pwd -P)"
+  case "$top" in
+    "$PROJ_DIR"/*)
+      id="${top#"$PROJ_DIR"/}"
+      id="${id%%/*}"
+      [ -f "$META_DIR/$id" ] || die "$top is in RAM but has no meta file; pass the original path"
+      cat "$META_DIR/$id"
+      ;;
+    *.disk)
+      # A shell that was inside the project when it was loaded still sits in the
+      # directory that has since been renamed to <src>.disk.
+      [ -L "${top%.disk}" ] || die "$top is a backing copy; run this from the project path without .disk"
+      printf '%s' "${top%.disk}"
+      ;;
+    *) printf '%s' "$top" ;;
+  esac
+}
+
+state_of() {
+  local src="$1" id dst bak
+  id="$(id_of "$src")"
+  dst="$PROJ_DIR/$id"
+  bak="$src.disk"
+  if [ -L "$src" ]; then
+    if [ ! -d "$bak" ] || [ "$(readlink "$src")" != "$dst" ]; then
+      echo broken
+    elif [ -d "$dst" ] && [ -f "$META_DIR/$id" ]; then
+      echo ram
+    elif [ ! -e "$dst" ]; then
+      echo stale
+    else
+      echo broken
+    fi
+  elif [ -d "$src" ]; then
+    if [ -e "$bak" ]; then echo broken; else echo disk; fi
+  elif [ ! -e "$src" ] && [ -d "$bak" ]; then
+    echo stale
+  else
+    echo missing
+  fi
+}
+
+# Fills IGNORED (relative paths) and EXCLUDES (anchored rsync filters) from an
+# ignore file. The list in force is frozen at load time, see do_load.
+read_ignore() {
+  local file="$1" line
+  IGNORED=()
+  EXCLUDES=()
+  [ -f "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    line="${line#/}"
+    line="${line%/}"
+    [ -n "$line" ] || continue
+    case "/$line/" in */../*) die "$file: '..' is not allowed ($line)" ;; esac
+    IGNORED+=("$line")
+    EXCLUDES+=("--exclude=/$line")
+  done <"$file"
+}
+
+registry_add() {
+  grep -qxF "$1" "$REGISTRY" || printf '%s\n' "$1" >>"$REGISTRY"
+}
+
+registry_del() {
+  local tmp="$REGISTRY.tmp"
+  grep -vxF "$1" "$REGISTRY" >"$tmp" || true
+  mv "$tmp" "$REGISTRY"
+}
+
+last_sync() {
+  local stamp
+  stamp="$STATE_DIR/synced-$(id_of "$1")"
+  if [ -f "$stamp" ]; then date -r "$stamp" '+%Y-%m-%d %H:%M:%S'; else echo never; fi
+}
+
+do_load() {
+  local src="$1" id dst bak state size_k free_k p skip_k
+  need_ram
+  id="$(id_of "$src")"
+  dst="$PROJ_DIR/$id"
+  bak="$src.disk"
+  state="$(state_of "$src")"
+  case "$state" in
+    ram)
+      say "==> $src is already in RAM"
+      return 0
+      ;;
+    disk) ;;
+    stale) die "$src is stale (RAM copy lost); run 'ramctl restore' first" ;;
+    *) die "$src is in state '$state'; resolve $src and $bak by hand first" ;;
+  esac
+
+  read_ignore "$src/.ramignore"
+  size_k="$(du -sk "$src" | cut -f1)"
+  for p in ${IGNORED[@]+"${IGNORED[@]}"}; do
+    [ -e "$src/$p" ] || continue
+    skip_k="$(du -sk "$src/$p" | cut -f1)"
+    size_k=$((size_k - skip_k))
+  done
+  free_k="$(df -Pk "$RAM_ROOT" | awk 'NR==2 {print $4}')"
+  if [ $((size_k + HEADROOM_KB)) -gt "$free_k" ]; then
+    die "not enough space in $RAM_ROOT: need $(human $((size_k + HEADROOM_KB))) incl. 2G headroom, have $(human "$free_k")"
+  fi
+
+  say "==> load: $src ($(human "$size_k")) -> $dst"
+  rm -rf "$dst" "${META_DIR:?}/$id" "${META_DIR:?}/$id.ignore"
+  if ! rsync -aH ${EXCLUDES[@]+"${EXCLUDES[@]}"} "$src/" "$dst/"; then
+    rm -rf "$dst"
+    die "rsync into RAM failed; nothing changed"
+  fi
+  [ -f "$src/.ramignore" ] && cp "$src/.ramignore" "$META_DIR/$id.ignore"
+  printf '%s\n' "$src" >"$META_DIR/$id"
+  registry_add "$src"
+  mv "$src" "$bak"
+  if ! ln -s "$dst" "$src"; then
+    mv "$bak" "$src"
+    rm -rf "$dst" "${META_DIR:?}/$id" "${META_DIR:?}/$id.ignore"
+    die "could not create the symlink; $src restored"
+  fi
+  for p in ${IGNORED[@]+"${IGNORED[@]}"}; do
+    [ -e "$bak/$p" ] || continue
+    mkdir -p "$(dirname "$dst/$p")"
+    ln -s "$bak/$p" "$dst/$p"
+    say "    on disk:      $p"
+  done
+  touch "$STATE_DIR/synced-$id"
+  say "    backing copy: $bak"
+  say "==> done; restart anything that was already running inside the project"
+}
+
+do_sync() {
+  local src="$1" id dst bak state
+  id="$(id_of "$src")"
+  dst="$PROJ_DIR/$id"
+  bak="$src.disk"
+  state="$(state_of "$src")"
+  if [ "$state" != ram ]; then
+    say "    skip: $src is '$state', not in RAM"
+    return 0
+  fi
+  [ -n "$(ls -A "$dst")" ] || die "$dst is empty; refusing to mirror an empty tree over $bak"
+  read_ignore "$META_DIR/$id.ignore"
+  if ! rsync -aH --delete ${EXCLUDES[@]+"${EXCLUDES[@]}"} "$dst/" "$bak/"; then
+    err "sync failed for $src; RAM copy is intact, $bak may be partially updated"
+    return 1
+  fi
+  touch "$STATE_DIR/synced-$id"
+  say "    synced: $src -> $bak"
+}
+
+do_restore() {
+  local src="$1" bak="$1.disk" id state
+  id="$(id_of "$src")"
+  state="$(state_of "$src")"
+  if [ "$state" != stale ]; then
+    say "    skip: $src is '$state', nothing to restore"
+    return 0
+  fi
+  err "$src: RAM copy is gone; restoring the disk copy from $(last_sync "$src")"
+  [ -L "$src" ] && rm -f "$src"
+  mv "$bak" "$src"
+  rm -f "$META_DIR/$id" "$META_DIR/$id.ignore" "$STATE_DIR/synced-$id"
+  registry_del "$src"
+}
+
+do_unload() {
+  local src="$1" id dst bak state
+  id="$(id_of "$src")"
+  dst="$PROJ_DIR/$id"
+  bak="$src.disk"
+  state="$(state_of "$src")"
+  case "$state" in
+    ram) ;;
+    stale)
+      do_restore "$src"
+      return 0
+      ;;
+    disk)
+      say "==> $src is already on disk"
+      return 0
+      ;;
+    *) die "$src is in state '$state'; resolve $src and $bak by hand first" ;;
+  esac
+  say "==> unload: $src"
+  do_sync "$src" || die "sync failed; $src stays in RAM"
+  rm -f "$src"
+  mv "$bak" "$src"
+  rm -rf "$dst" "${META_DIR:?}/$id" "${META_DIR:?}/$id.ignore" "$STATE_DIR/synced-$id"
+  registry_del "$src"
+  say "==> done; $src is a real directory again"
+}
+
+do_list() {
+  local src id any=0 size
+  while IFS= read -r src; do
+    [ -n "$src" ] || continue
+    any=1
+    id="$(id_of "$src")"
+    size=-
+    [ -d "$PROJ_DIR/$id" ] && size="$(human "$(du -sk "$PROJ_DIR/$id" | cut -f1)")"
+    printf '  %-6s %7s  synced %-19s  %s\n' "$(state_of "$src")" "$size" "$(last_sync "$src")" "$src"
+  done <"$REGISTRY"
+  [ "$any" = 1 ] || echo "  (no projects in RAM)"
+  if mountpoint -q "$RAM_ROOT"; then
+    df -Pk "$RAM_ROOT" | awk 'NR==2 {printf "  %s: %.1fG free of %.1fG\n", $6, $4 / 1048576, $2 / 1048576}'
+  fi
+}
+
+each_registered() {
+  local fn="$1" src rc=0
+  local -a projects=()
+  while IFS= read -r src; do
+    [ -n "$src" ] && projects+=("$src")
+  done <"$REGISTRY"
+  for src in ${projects[@]+"${projects[@]}"}; do
+    "$fn" "$src" || rc=1
+  done
+  return "$rc"
+}
+
+usage() {
+  cat <<'EOF'
+Usage: ramctl <command> [-q] [--all | path]
+
+  load [path]      copy the project into /ram and symlink the original path at it
+  sync [path]      mirror the RAM copy onto its disk backing copy
+  unload [path]    sync, then make the project a real directory on disk again
+  restore [path]   after a reboot or crash: put the disk backing copy back
+  list             projects known to ramctl, their state, size and last sync
+  state [path]     print disk | ram | stale | broken | missing
+  where [path]     print the original (logical) project path
+
+Without a path the project is the git root of the current directory.
+sync and restore accept --all (every registered project); -q prints errors only.
+EOF
+}
+
+main() {
+  local cmd="${1:-}" every=0 path=""
+  [ $# -gt 0 ] && shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --all) every=1 ;;
+      -q | --quiet) QUIET=1 ;;
+      -*) die "unknown option: $1" ;;
+      *) path="$1" ;;
+    esac
+    shift
+  done
+
+  case "$cmd" in
+    load | sync | unload | restore | list | state | where) ;;
+    -h | --help | help | "")
+      usage
+      return 0
+      ;;
+    *) die "unknown command: $cmd (see 'ramctl help')" ;;
+  esac
+
+  lock
+  if [ "$cmd" = list ]; then
+    do_list
+    return 0
+  fi
+  if [ "$every" = 1 ]; then
+    case "$cmd" in
+      sync | restore) each_registered "do_$cmd" ;;
+      *) die "$cmd takes one project, not --all" ;;
+    esac
+    return
+  fi
+
+  local src
+  src="$(resolve_src "$path")" || exit 1
+  case "$cmd" in
+    state) state_of "$src" ;;
+    where) printf '%s\n' "$src" ;;
+    *) "do_$cmd" "$src" ;;
+  esac
+}
+
+main "$@"

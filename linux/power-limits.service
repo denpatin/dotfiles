@@ -1,0 +1,10 @@
+[Unit]
+Description=Apply package power limits (PL1/PL2) for the current power source
+After=multi-user.target suspend.target hibernate.target hybrid-sleep.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/power-limits auto
+
+[Install]
+WantedBy=multi-user.target suspend.target hibernate.target hybrid-sleep.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=Restore stale /ram projects at login, sync them at logout and shutdown
+ConditionPathIsMountPoint=/ram
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%h/.local/bin/ramctl restore --all -q
+ExecStop=%h/.local/bin/ramctl sync --all -q
+TimeoutStopSec=120
+
+[Install]
+WantedBy=default.target

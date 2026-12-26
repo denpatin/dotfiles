@@ -1,5 +1,5 @@
 [Unit]
-Description=Initialize ephemeral PostgreSQL cluster in tmpfs
+Description=Create or restore the PostgreSQL cluster that lives in tmpfs
 RequiresMountsFor=/ram
 Before=postgresql.service
 ConditionPathIsMountPoint=/ram
@@ -9,6 +9,7 @@ Type=oneshot
 RemainAfterExit=yes
 User=postgres
 Group=postgres
+Environment=PG_OWNER=@USER@
 ExecStart=/usr/local/bin/pg-ram-init
 
 [Install]

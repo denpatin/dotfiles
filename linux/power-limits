@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# power-limits -- cap sustained (PL1) and burst (PL2) package power through the
+# kernel powercap interface. The CPU obeys the lower of the MSR and MMIO limits,
+# and ThinkPad firmware rewrites the MMIO one on resume and on profile changes,
+# so both are written and the unit is re-run by a timer, on resume and on AC
+# plug/unplug. Values come from /etc/power-limits.conf.
+set -euo pipefail
+
+CONF=/etc/power-limits.conf
+AC_PL1_W=22
+AC_PL2_W=40
+BAT_PL1_W=12
+BAT_PL2_W=20
+AC_PROFILE=performance
+BAT_PROFILE=balanced
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+ZONES=(/sys/class/powercap/intel-rapl:0 /sys/class/powercap/intel-rapl-mmio:0)
+
+on_ac() {
+  local f
+  for f in /sys/class/power_supply/*/online; do
+    [ -r "$f" ] || continue
+    [ "$(cat "${f%/online}/type" 2>/dev/null)" = Mains ] || continue
+    [ "$(cat "$f")" = 1 ] && return 0
+  done
+  return 1
+}
+
+set_limits() {
+  local pl1="$1" pl2="$2" zone c name want file
+  for zone in "${ZONES[@]}"; do
+    [ -d "$zone" ] || continue
+    for c in 0 1; do
+      [ -r "$zone/constraint_${c}_name" ] || continue
+      name="$(cat "$zone/constraint_${c}_name")"
+      case "$name" in
+        long_term) want=$((pl1 * 1000000)) ;;
+        short_term) want=$((pl2 * 1000000)) ;;
+        *) continue ;;
+      esac
+      file="$zone/constraint_${c}_power_limit_uw"
+      [ "$(cat "$file")" = "$want" ] || echo "$want" >"$file"
+    done
+  done
+}
+
+show() {
+  local zone c
+  on_ac && echo "source: AC" || echo "source: battery"
+  for zone in "${ZONES[@]}"; do
+    [ -d "$zone" ] || continue
+    for c in 0 1; do
+      [ -r "$zone/constraint_${c}_name" ] || continue
+      printf '%-40s %-10s %5.1f W\n' "$zone" "$(cat "$zone/constraint_${c}_name")" \
+        "$(awk '{print $1 / 1000000}' "$zone/constraint_${c}_power_limit_uw")"
+    done
+  done
+}
+
+# The power profile (fan curve, EPP) follows the power source, but only at the
+# moment the source changes, so a profile picked by hand afterwards is kept.
+follow_source() {
+  local now="$1" profile="$2" last=/run/power-limits.source
+  [ "$(cat "$last" 2>/dev/null)" = "$now" ] && return 0
+  echo "$now" >"$last"
+  command -v powerprofilesctl >/dev/null 2>&1 || return 0
+  powerprofilesctl set "$profile" 2>/dev/null || true
+}
+
+case "${1:-auto}" in
+  auto)
+    if on_ac; then
+      set_limits "$AC_PL1_W" "$AC_PL2_W"
+      follow_source ac "$AC_PROFILE"
+    else
+      set_limits "$BAT_PL1_W" "$BAT_PL2_W"
+      follow_source bat "$BAT_PROFILE"
+    fi
+    ;;
+  ac) set_limits "$AC_PL1_W" "$AC_PL2_W" ;;
+  bat) set_limits "$BAT_PL1_W" "$BAT_PL2_W" ;;
+  set) set_limits "${2:?PL1 watts}" "${3:?PL2 watts}" ;;
+  show) show ;;
+  *)
+    echo "usage: power-limits [auto|ac|bat|show|set <PL1_W> <PL2_W>]" >&2
+    exit 2
+    ;;
+esac

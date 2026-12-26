@@ -38,9 +38,7 @@ if command -v sccache >/dev/null 2>&1; then
 fi
 
 if [[ -r /etc/os-release ]] && grep -q '^ID=cachyos' /etc/os-release; then
-  export CFLAGS="-march=native -mtune=native -O2 -pipe -fno-plt"
-  export CXXFLAGS="$CFLAGS"
-  export RUSTFLAGS="-C target-cpu=native"
+  export RUBY_CFLAGS="-march=native"
   export GOAMD64=v3
   export MAKEFLAGS="-j$(nproc)"
   if command -v ninja >/dev/null 2>&1; then
@@ -210,169 +208,23 @@ vois() {
   git fetch origin --quiet
 }
 
-_ram_human() {
-  local kb=$1
-  if (( kb >= 1048576 )); then
-    printf '%.1fG' "$(( kb / 1048576.0 ))"
-  elif (( kb >= 1024 )); then
-    printf '%.0fM' "$(( kb / 1024.0 ))"
-  else
-    printf '%dK' "$kb"
-  fi
-}
+if command -v ramctl >/dev/null 2>&1; then
+  ram() {
+    ramctl load "$@" && builtin cd "$PWD"
+  }
 
-_ram_root() {
-  local root
-  root="$(git rev-parse --show-toplevel 2>/dev/null)"
-  [[ -z "$root" ]] && root="$PWD"
-  printf '%s' "${root%/}"
-}
+  unram() {
+    ramctl unload "$@" && builtin cd "$PWD"
+  }
 
-_ram_check() {
-  if [[ ! -d /ram/proj ]]; then
-    echo "ram: /ram is not available (CachyOS only)" >&2
-    return 1
-  fi
-  if ! mountpoint -q /ram; then
-    echo "ram: /ram exists but is not a tmpfs mount" >&2
-    return 1
-  fi
-  return 0
-}
+  ramsync() {
+    ramctl sync "$@"
+  }
 
-ram() {
-  _ram_check || return 1
-
-  local src name dst bak size_k free_k total_k need_k files
-  src="$(_ram_root)"
-  name="$(basename "$src")"
-  dst="/ram/proj/$name"
-  bak="$src.disk"
-
-  if [[ -L "$src" ]]; then
-    echo "==> ram: $name is already in RAM ($(realpath "$src"))"
-    return 0
-  fi
-  if [[ ! -d "$src" ]]; then
-    echo "ram: $src is not a directory" >&2
-    return 1
-  fi
-  if [[ -e "$bak" ]]; then
-    echo "ram: $bak already exists — resolve it manually first" >&2
-    return 1
-  fi
-  if [[ -e "$dst" ]]; then
-    echo "ram: $dst already exists — run 'unram' in the other checkout first" >&2
-    return 1
-  fi
-
-  size_k=$(du -sk "$src" | cut -f1)
-  free_k=$(df -Pk /ram | awk 'NR==2 {print $4}')
-  total_k=$(df -Pk /ram | awk 'NR==2 {print $2}')
-  need_k=$(( size_k + 2097152 ))
-
-  echo "==> ram: $name ($(_ram_human "$size_k")) → $dst"
-
-  if (( need_k > free_k )); then
-    echo "    error: not enough space in /ram — need $(_ram_human "$need_k") (incl. 2G headroom), have $(_ram_human "$free_k")" >&2
-    return 1
-  fi
-  echo "    checked: /ram mounted, $(_ram_human "$free_k") free of $(_ram_human "$total_k")"
-
-  if ! rsync -a "$src/" "$dst/"; then
-    echo "    error: rsync failed — rolling back" >&2
-    rm -rf "$dst"
-    return 1
-  fi
-  files=$(find "$dst" | wc -l | tr -d ' ')
-  echo "    copied:  $files files, $(_ram_human "$size_k")"
-
-  if ! mv "$src" "$bak"; then
-    echo "    error: could not move $src aside — rolling back" >&2
-    rm -rf "$dst"
-    return 1
-  fi
-  if ! ln -s "$dst" "$src"; then
-    echo "    error: could not create symlink — restoring $src" >&2
-    mv "$bak" "$src"
-    rm -rf "$dst"
-    return 1
-  fi
-
-  echo "    linked:  $src → $dst"
-  echo "    disk:    $bak (backing copy kept)"
-  echo "==> done — work happens in RAM now; restart running processes (foreman, editors)"
-  builtin cd "$src" || return 1
-}
-
-unram() {
-  _ram_check || return 1
-
-  local src name bak dst size_k files
-  src="$(_ram_root)"
-  name="$(basename "$src")"
-  bak="$src.disk"
-
-  if [[ ! -L "$src" ]]; then
-    echo "ram: $name is not in RAM" >&2
-    return 1
-  fi
-
-  dst="$(realpath "$src")"
-
-  if [[ ! -d "$bak" ]]; then
-    echo "ram: backing copy $bak is missing — refusing to touch the symlink" >&2
-    return 1
-  fi
-  if [[ ! -d "$dst" ]]; then
-    echo "==> unram: $name — RAM copy is gone (reboot?), restoring disk backing copy"
-    rm -f "$src"
-    mv "$bak" "$src"
-    echo "==> done — restored $src from $bak"
-    builtin cd "$src" || return 1
-    return 0
-  fi
-
-  size_k=$(du -sk "$dst" | cut -f1)
-  echo "==> unram: $name ($(_ram_human "$size_k")) → $bak"
-
-  if ! rsync -a --delete "$dst/" "$bak/"; then
-    echo "    error: rsync back failed — nothing changed, RAM copy is intact" >&2
-    return 1
-  fi
-  files=$(find "$bak" | wc -l | tr -d ' ')
-  echo "    synced:  $files files, $(_ram_human "$size_k") back to disk"
-
-  rm -f "$src"
-  if ! mv "$bak" "$src"; then
-    echo "    error: could not restore $src from $bak" >&2
-    return 1
-  fi
-  rm -rf "$dst"
-
-  echo "    removed: $dst"
-  echo "==> done — $name is back on disk; restart running processes (foreman, editors)"
-  builtin cd "$src" || return 1
-}
-
-rams() {
-  _ram_check || return 1
-
-  local found=0 d size_k free_k total_k
-  echo "==> projects in RAM (/ram/proj):"
-  for d in /ram/proj/*; do
-    [[ -d "$d" ]] || continue
-    found=1
-    size_k=$(du -sk "$d" | cut -f1)
-    printf '  %-24s %8s\n' "$(basename "$d")" "$(_ram_human "$size_k")"
-  done
-  if (( found == 0 )); then
-    echo "  (none)"
-  fi
-  free_k=$(df -Pk /ram | awk 'NR==2 {print $4}')
-  total_k=$(df -Pk /ram | awk 'NR==2 {print $2}')
-  echo "    $(_ram_human "$free_k") free of $(_ram_human "$total_k")"
-}
+  rams() {
+    ramctl list
+  }
+fi
 
 source "$HOME/.orbstack/shell/init.zsh" 2>/dev/null || :
 

@@ -52,7 +52,7 @@ package manager -> toolchain -> kernel/tuning -> mise -> symlinks -> tools -> pr
 | --------- | --------------------------------------------------------- |
 | `macos`   | Homebrew + `mise`; `Brewfile` rules; never touched         |
 | `cachyos` | x86-64-v3 repos, native rebuilds, native Ruby              |
-| `ubuntu`  | stock kernel, apt + `mise`, no optimization                |
+| `ubuntu`  | stock kernel and power stack, apt + `mise`, Vivado host    |
 
 **System kind** (first question; WSL is auto-detected) decides GUI and hardware:
 
@@ -119,87 +119,200 @@ Micro-arch level is read from the dynamic loader, never hardcoded. The i7-1370P 
 `x86-64-v3` (Raptor Lake fuses off AVX-512, so `v4` cannot appear). If it ever reports less
 than `v3`, the installer aborts rather than silently using a slower repo.
 
-**Kernel: `linux-cachyos-bore-lto`, prebuilt for x86-64-v3.** BORE + Clang ThinLTO + `-O3` +
-1000 Hz + `PREEMPT_FULL`. Nothing is compiled: the repo build already has everything, and a
-local kernel build would buy ~0-2% (the kernel barely uses AVX2) while costing half an hour
-per point release.
-
-**BORE over EEVDF**: stock `linux-cachyos` defaults to EEVDF. BORE boosts tasks that sleep
-and wake often, which is exactly "editor and terminal stay responsive while `make -j20`
-saturates all 20 threads". The `-lto` variant means BORE no longer costs the ThinLTO build,
-so there is no tradeoff left to make.
+**Kernel: `linux-cachyos`**, with `linux-cachyos-lts` as the fallback boot entry. The default
+kernel is prebuilt for x86-64-v3 with Clang ThinLTO, AutoFDO, 1000 Hz and full preemption, on
+the EEVDF scheduler, and it is what the CachyOS wiki recommends when unsure.
+`linux-cachyos-bore-lto` was the earlier choice here: it has the BORE scheduler but no AutoFDO
+profile, and no benchmark was found that shows it winning on parallel builds. To compare:
+`paru -S linux-cachyos-bore-lto`, then time the same build under both.
 
 Where each tool comes from:
 
 - **x86-64-v3 repos** -- `bat`, `fd`, `ripgrep`, `zoxide`, `yazi`, `zellij`, `just`, `hurl`,
   `xh`, `neovim`, `git-delta`, `dust`, `duf`, `fzf`, `hyperfine`, `jaq`, `jq`, `jless`,
   `jujutsu`, `sccache`, `ccache`, `sd`, `tmux`, `typst`, `uv`, `watchexec`, `broot`, `atac`,
-  `ugrep`, `ghostty`, `git`, `cmake`, `mold`, `gcc`, `llvm`, `clang`, `postgresql`
-- **Compiled natively via `cargo`** (`target-cpu=native` from `cargo/config.toml`) -- `eza`,
-  `procs`, `md-tui`, `syswatch`
+  `ugrep`, `ghostty`, `git`, `cmake`, `mold`, `gcc`, `llvm`, `clang`, `postgresql`. A fresh
+  CachyOS install already has these repos enabled; the installer only sets them up on a
+  plain Arch system
+- **Via `cargo`** -- `eza`, `procs`, `md-tui`, `syswatch`. `mise` takes a prebuilt binary
+  through `cargo-binstall` when one exists and compiles (`target-cpu=native` from
+  `cargo/config.toml`) only otherwise
 - **Natively rebuilt from source** (`paru -G` + tuned makepkg) -- `starship` and `fish`, the
   only hot daily-drivers with no v3 build. Optional menu item.
-- **Ruby is compiled from source** with `-march=native` (`compile = true` in
-  `mise/cachyos.toml`) -- every rspec run goes through the interpreter, so this is not a
-  micro-optimization
+- **Ruby is compiled from source** (`compile = true` in `mise/cachyos.toml`) with
+  `RUBY_CFLAGS=-march=native` on top of Ruby's own `-O3`. The reason is not only the CPU
+  flags: the precompiled Ruby 4.1 that `mise` downloads is built without ZJIT, while a local
+  build enables both YJIT and ZJIT because `rustc` is present
 - **Left generic on purpose** -- `bun` (rebuilding it is a Zig + JavaScriptCore build measured
   in hours, and it is not CPU-bound)
 - **Not available on Linux at all** -- `clean`; `fd <regex> -X rm` does the same thing
 
-`/etc/makepkg.conf.d/99-native.conf` (a drop-in, so `cachyos-settings` cannot overwrite it)
-gives every AUR and rebuilt package `-march=native -O3`, LTO, ccache, `target-cpu=native`
-and `GOAMD64=v3` for free.
+CachyOS's own `makepkg.conf` already builds every AUR and rebuilt package with
+`-march=native -O3`, LTO and `target-cpu=native`. The drop-in
+`/etc/makepkg.conf.d/99-native.conf` only adds what is missing: builds happen in `/tmp`
+(RAM), through `ccache`, with `GOAMD64=v3`.
 
-## Thermals (CachyOS + Ubuntu, same ThinkPad)
+The shell does **not** export `CFLAGS`, `CXXFLAGS` or `RUSTFLAGS`. A global `CFLAGS` replaces
+the optimization level every project chose for itself, and a `RUSTFLAGS` variable makes cargo
+ignore the `rustflags` in `cargo/config.toml` altogether, which silently dropped the `mold`
+linker.
 
-`intel-undervolt` with `power package 30/8 22/10` -- PL2 30W/8s, PL1 22W/10s.
+Swap is whatever CachyOS ships (zram sized to RAM, zstd, tuned sysctls in
+`cachyos-settings`), and so is `ananicy-cpp`, which keeps VSCode responsive while `-j20` runs.
 
-A 22W sustained cap settles the X1C around 65-75 C, so the chip never reaches its thermal
-ceiling and never drops clocks, while the 30W/8s window covers exactly the short compile and
-test spikes. `thermald` and `power-profiles-daemon` handle the rest; `ananicy-cpp` +
-`cachyos-ananicy-rules` is what keeps VSCode responsive while `-j20` runs.
+## Power and thermals (CachyOS)
+
+`power-limits` caps package power through the kernel powercap interface
+(`/sys/class/powercap/intel-rapl*`), with separate values for AC and battery in
+`/etc/power-limits.conf`:
+
+| Source  | PL1 (sustained) | PL2 (burst) | Power profile |
+| ------- | --------------- | ----------- | ------------- |
+| AC      | 22 W            | 40 W        | performance   |
+| Battery | 12 W            | 20 W        | balanced      |
+
+The CPU obeys the lower of the MSR and MMIO limits and ThinkPad firmware rewrites the MMIO one
+on resume and on profile changes, so both are written, and the unit re-runs on resume, on
+plug/unplug and every 30 seconds. The power profile is switched only at the moment the source
+changes, so a profile picked by hand stays.
+
+These watts are **starting points, not measurements**. Lenovo's own firmware settles this
+chassis at about 15 W sustained; how much more it can take without reaching the thermal limit
+has to be measured on the machine:
+
+```sh
+sudo power-limits set 25 40      # try a value
+sudo turbostat --quiet --show PkgWatt,PkgTmp -i 5    # watch it during a ten-minute build
+power-limits show                # what is in force now
+```
+
+`thermald` is disabled because it drives the same RAPL limits and would override these.
+`intel-undervolt` is gone: unmaintained since 2023, MSR-only, blocked under Secure Boot, and
+voltage offsets are locked on this CPU anyway.
+
+Battery charge thresholds are not set by the installer, since capping the charge trades
+runtime per charge for battery lifespan. To cap at 80%:
+`echo 80 | sudo tee /sys/class/power_supply/BAT0/charge_control_end_threshold`.
+
+The webcam module is blacklisted and Bluetooth is installed but not started. Brave gets
+VA-API video decode through `~/.config/brave-flags.conf`; check `brave://gpu`.
+
+Ubuntu keeps its stock `power-profiles-daemon` and `thermald` untouched.
 
 ## RAM workflow (CachyOS)
 
 32GB tmpfs at `/ram`. `TMPDIR=/ram/tmp`, so every compiler temp file, rspec fixture and
 node/esbuild scratch already lands in RAM.
 
-Three commands, project-independent, no sudo, run from anywhere inside a project:
+Four commands, project-independent, no sudo, run from anywhere inside a project:
 
 ```sh
-ram      # copy this project into /ram, symlink the original path at it
-unram    # sync it back to disk, restore the real directory
-rams     # what is in RAM right now, with sizes
+ram        # copy this project into /ram, symlink the original path at it
+ramsync    # mirror the RAM copy onto disk now
+unram      # sync it back to disk, restore the real directory
+rams       # every project in RAM: state, size, time of the last sync
 ```
 
-`ram` copies (never moves): the on-disk `<project>.disk` stays as backing, so a reboot loses
-only work since the last sync -- never the repo, never `.git`. It refuses to run if `/ram`
-is unmounted or too small, and rolls back cleanly on any rsync failure.
+All four are thin wrappers around `linux/ramctl`, where a project is always in exactly one
+state:
+
+| State    | Meaning                                                                |
+| -------- | ---------------------------------------------------------------------- |
+| `disk`   | a real directory, nothing in RAM                                       |
+| `ram`    | the path is a symlink into `/ram/proj`, `<project>.disk` is the backing |
+| `stale`  | the RAM copy is gone (reboot, crash); `<project>.disk` is what is left  |
+| `broken` | anything else; never touched automatically                             |
+
+`ram` copies (never moves), so `<project>.disk` stays as backing. The RAM copy is mirrored
+onto it:
+
+- every 5 minutes (`ramctl-sync.timer`),
+- before every suspend (`ramctl-sleep@.service`),
+- at logout and shutdown (`ramctl-guard.service`),
+- on demand with `ramsync`.
+
+So a clean shutdown loses nothing, and a crash or a battery that dies during suspend loses at
+most the last five minutes, never the repo and never `.git`. At the next login `stale`
+projects are put back on disk automatically.
+
+**`.ramignore`** in the project root lists paths that stay on disk, one per line. Inside the
+RAM copy each becomes a symlink into `<project>.disk`, so data directories cost no memory. For
+`voisapp/backend`, 15 of its 16 GB are such data:
+
+```
+tmp/storage
+tmp/karaoke
+tmp/voice_export_2026-11-12
+tmp/voice_export_2026-11-12.zip
+tmp/voice_export_2026-11-12_with_midi.zip
+tmp/voice_export_2026-11-12_rejected
+log
+```
 
 Because the original path becomes a symlink, everything -- `foreman`, `rspec`, `bun`,
 `cargo`, `zig`, VSCode -- keeps using the same path and transparently works in RAM.
 **Restart long-running processes after `ram`**: anything started earlier still holds the old
 directory's inode.
 
+What to expect: with 64 GB the kernel page cache already keeps a warm source tree in memory,
+so the copy in tmpfs mostly helps write-heavy work (bootsnap and asset caches, `tmp/`,
+coverage). The large rspec gain comes from the database below.
+
 ## PostgreSQL in RAM (CachyOS)
 
-The whole cluster lives in `/ram/pgdata` on **port 5433** and is **rebuilt empty on every
-boot** by `pg-ram-init.service`. Development and test data are both disposable by design.
+The cluster lives in `/ram/pg/data` on **port 5433**, the same port `voisapp/backend` already
+uses in `config/database.yml`.
 
 `fsync=off`, `full_page_writes=off`, `synchronous_commit=off`, `wal_level=minimal`,
 `jit=off`, `max_connections=200` (enough for `parallel_rspec -n 12` plus foreman). Most of
-the rspec speedup comes from durability being off, not from tmpfs itself.
+the rspec speedup comes from durability being off, not from tmpfs itself. Settings are read
+from `/etc/postgresql/pg-ram.conf` through an `include`, so edits apply on restart.
 
-Superusers `postgres` and `denpatin`, trust auth on localhost -- so `psql -U postgres -h
-localhost -p 5433` and DataGrip both connect with no password. tmpfs is invisible from the
-outside: it is an ordinary TCP server on `localhost:5433`.
-
-After a reboot the cluster is empty, so reload it the usual way:
+Every clean stop of `postgresql.service` (shutdown, reboot, `systemctl restart`) packs the
+cluster into `/var/lib/postgres/ram-snapshot.tar.zst`; the next boot restores it. Only a crash
+or power loss falls back to the previous snapshot. To start empty, delete the snapshot. After
+a PostgreSQL major upgrade the old snapshot is discarded and the cluster starts empty:
 
 ```sh
 just slup     # staging dump -> drecreate + drestore into localhost:5433
 just ssp      # parallel test DBs + full suite
 ```
+
+Superusers `postgres` and the login user, trust auth on localhost -- so `psql -U postgres -h
+localhost -p 5433` and DataGrip both connect with no password.
+
+## Disk layout for the dual boot (2 TB NVMe)
+
+| Partition | Size    | Filesystem        | Mounted at                          |
+| --------- | ------- | ----------------- | ----------------------------------- |
+| ESP       | 8 GiB   | FAT32             | `/boot` in CachyOS, `/boot/efi` in Ubuntu |
+| Ubuntu    | 300 GiB | ext4              | `/`                                 |
+| Swap      | 64 GiB  | swap              | only for hibernation; zram does the daily work |
+| CachyOS   | the rest | btrfs            | installer's own subvolumes          |
+
+Install Ubuntu first, then CachyOS into the free space, reusing the ESP **without formatting
+it**, so that Limine ends up first in the boot order. If Ubuntu is missing from the Limine
+menu, F12 at power-on always reaches it. CachyOS snapshots cover `/`, not `/home`, and are not
+a backup.
+
+## Vivado (Ubuntu)
+
+Ubuntu exists on this machine for Vivado and the Nexys A7-100T. Vivado 2026.2 lists Ubuntu
+26.04 as supported, and the free Basic tier covers the Artix-7 XC7A100T (a node-locked
+licence file, renewed yearly). The installer option "Vivado prerequisites" adds
+`openFPGALoader`, X libraries and the `dialout` group; the rest needs an AMD account:
+
+```sh
+./FPGAs_AdaptiveSoCs_Unified_*_Lin64.bin          # web installer; select Vivado, Artix-7 only
+sudo <install>/2026.2/Vivado/scripts/installLibs.sh
+cd <install>/2026.2/Vivado/data/xicom/cable_drivers/lin64/install_script/install_drivers
+sudo ./install_drivers                            # then replug the board
+```
+
+Budget 80-100 GB of disk. Board files for the Nexys A7-100T come from Vivado's own board
+store (part `xc7a100tcsg324-1`). Source `settings64.sh` from bash, not fish. Synthesis and
+implementation use at most 8 threads (`general.maxThreads`); the other cores only help with
+parallel runs (`launch_runs -jobs N`).
 
 ## Languages
 
@@ -236,5 +349,6 @@ Gems: `foreman`, `rubocop`, `solargraph`.
 - `mise/cachyos.toml` -- CachyOS overlay: disables mise tools covered by v3 repos,
   compiles Ruby natively
 - `cargo/config.toml` -- `target-cpu=native` + `mold` linker
-- `linux/` -- makepkg drop-in, zram, `/ram` tmpfs, RAM-Postgres units, TrackPoint rule
+- `linux/` -- makepkg drop-in, `/ram` tmpfs, `ramctl` and its units, RAM-Postgres units,
+  `power-limits`, TrackPoint and webcam rules, Brave flags
 - `nvim/`, `ghostty/`, `zellij/`, `starship.toml`, `vscode/`, `ssh/`, `.gitconfig`

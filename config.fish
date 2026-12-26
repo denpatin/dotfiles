@@ -36,9 +36,7 @@ if type -q sccache
 end
 
 if test -r /etc/os-release; and grep -q '^ID=cachyos' /etc/os-release
-    set -gx CFLAGS "-march=native -mtune=native -O2 -pipe -fno-plt"
-    set -gx CXXFLAGS "$CFLAGS"
-    set -gx RUSTFLAGS "-C target-cpu=native"
+    set -gx RUBY_CFLAGS "-march=native"
     set -gx GOAMD64 v3
     set -gx MAKEFLAGS "-j"(nproc)
     if type -q ninja
@@ -231,167 +229,22 @@ function vois
     git fetch origin --quiet
 end
 
-function _ram_human
-    set -l kb $argv[1]
-    if test $kb -ge 1048576
-        printf '%.1fG' (math "$kb / 1048576")
-    else if test $kb -ge 1024
-        printf '%.0fM' (math "$kb / 1024")
-    else
-        printf '%dK' $kb
-    end
-end
-
-function _ram_root
-    set -l root (git rev-parse --show-toplevel 2>/dev/null)
-    if test -z "$root"
-        set root "$PWD"
-    end
-    printf '%s' (string replace -r '/$' '' $root)
-end
-
-function _ram_check
-    if not test -d /ram/proj
-        echo "ram: /ram is not available (CachyOS only)" >&2
-        return 1
-    end
-    if not mountpoint -q /ram
-        echo "ram: /ram exists but is not a tmpfs mount" >&2
-        return 1
-    end
-    return 0
-end
-
-function ram
-    _ram_check; or return 1
-
-    set -l src (_ram_root)
-    set -l name (basename "$src")
-    set -l dst "/ram/proj/$name"
-    set -l bak "$src.disk"
-
-    if test -L "$src"
-        echo "==> ram: $name is already in RAM ("(realpath "$src")")"
-        return 0
-    end
-    if not test -d "$src"
-        echo "ram: $src is not a directory" >&2
-        return 1
-    end
-    if test -e "$bak"
-        echo "ram: $bak already exists — resolve it manually first" >&2
-        return 1
-    end
-    if test -e "$dst"
-        echo "ram: $dst already exists — run 'unram' in the other checkout first" >&2
-        return 1
+if type -q ramctl
+    function ram
+        ramctl load $argv; and builtin cd "$PWD"
     end
 
-    set -l size_k (du -sk "$src" | cut -f1)
-    set -l free_k (df -Pk /ram | awk 'NR==2 {print $4}')
-    set -l total_k (df -Pk /ram | awk 'NR==2 {print $2}')
-    set -l need_k (math "$size_k + 2097152")
-
-    echo "==> ram: $name ("(_ram_human $size_k)") → $dst"
-
-    if test $need_k -gt $free_k
-        echo "    error: not enough space in /ram — need "(_ram_human $need_k)" (incl. 2G headroom), have "(_ram_human $free_k) >&2
-        return 1
-    end
-    echo "    checked: /ram mounted, "(_ram_human $free_k)" free of "(_ram_human $total_k)
-
-    if not rsync -a --info=stats2 "$src/" "$dst/" >/dev/null
-        echo "    error: rsync failed — rolling back" >&2
-        rm -rf "$dst"
-        return 1
-    end
-    set -l files (find "$dst" | wc -l | string trim)
-    echo "    copied:  $files files, "(_ram_human $size_k)
-
-    if not mv "$src" "$bak"
-        echo "    error: could not move $src aside — rolling back" >&2
-        rm -rf "$dst"
-        return 1
-    end
-    if not ln -s "$dst" "$src"
-        echo "    error: could not create symlink — restoring $src" >&2
-        mv "$bak" "$src"
-        rm -rf "$dst"
-        return 1
+    function unram
+        ramctl unload $argv; and builtin cd "$PWD"
     end
 
-    echo "    linked:  $src → $dst"
-    echo "    disk:    $bak (backing copy kept)"
-    echo "==> done — work happens in RAM now; restart running processes (foreman, editors)"
-    builtin cd "$src"
-end
-
-function unram
-    _ram_check; or return 1
-
-    set -l src (_ram_root)
-    set -l name (basename "$src")
-    set -l bak "$src.disk"
-
-    if not test -L "$src"
-        echo "ram: $name is not in RAM" >&2
-        return 1
+    function ramsync
+        ramctl sync $argv
     end
 
-    set -l dst (realpath "$src")
-
-    if not test -d "$bak"
-        echo "ram: backing copy $bak is missing — refusing to touch the symlink" >&2
-        return 1
+    function rams
+        ramctl list
     end
-    if not test -d "$dst"
-        echo "==> unram: $name — RAM copy is gone (reboot?), restoring disk backing copy"
-        rm -f "$src"
-        mv "$bak" "$src"
-        echo "==> done — restored $src from $bak"
-        builtin cd "$src"
-        return 0
-    end
-
-    set -l size_k (du -sk "$dst" | cut -f1)
-    echo "==> unram: $name ("(_ram_human $size_k)") → $bak"
-
-    if not rsync -a --delete --info=stats2 "$dst/" "$bak/" >/dev/null
-        echo "    error: rsync back failed — nothing changed, RAM copy is intact" >&2
-        return 1
-    end
-    set -l files (find "$bak" | wc -l | string trim)
-    echo "    synced:  $files files, "(_ram_human $size_k)" back to disk"
-
-    rm -f "$src"
-    if not mv "$bak" "$src"
-        echo "    error: could not restore $src from $bak" >&2
-        return 1
-    end
-    rm -rf "$dst"
-
-    echo "    removed: $dst"
-    echo "==> done — $name is back on disk; restart running processes (foreman, editors)"
-    builtin cd "$src"
-end
-
-function rams
-    _ram_check; or return 1
-
-    set -l found 0
-    echo "==> projects in RAM (/ram/proj):"
-    for d in /ram/proj/*
-        test -d "$d"; or continue
-        set found 1
-        set -l size_k (du -sk "$d" | cut -f1)
-        printf '  %-24s %8s\n' (basename "$d") (_ram_human $size_k)
-    end
-    if test $found -eq 0
-        echo "  (none)"
-    end
-    set -l free_k (df -Pk /ram | awk 'NR==2 {print $4}')
-    set -l total_k (df -Pk /ram | awk 'NR==2 {print $2}')
-    echo "    "(_ram_human $free_k)" free of "(_ram_human $total_k)
 end
 
 source ~/.orbstack/shell/init2.fish 2>/dev/null || :
