@@ -19,7 +19,7 @@ node = "lts"
 
 crystal = "1.22"
 go = "1.27"
-ruby = "4.0"
+ruby = "4.1"
 rust = "stable"
 zig = "0.17"
 
